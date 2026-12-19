@@ -1,0 +1,19 @@
+{
+  "name": "sse-examples",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --import tsx --test fastify_sse_server.test.mjs fetch_sse_client.test.mjs",
+    "typecheck": "tsc --noEmit --target es2022 --module nodenext --moduleResolution nodenext --strict --skipLibCheck fastify_sse_server_typescript.ts fetch_sse_client_typescript.ts"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.4.3",
+    "fastify": "^5.12.10"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
+  }
+}

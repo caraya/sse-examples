@@ -58,6 +58,7 @@ export interface FetchSSEOptions {
  */
 class SSEParser {
   private buffer = '';
+  private skipLeadingLF = false;
   private eventType = 'message';
   private dataLines: string[] = [];
   private lastEventId: string | undefined;
@@ -74,6 +75,12 @@ class SSEParser {
    * any complete SSE frames found.
    */
   public feed(chunk: string): void {
+    if (chunk.length === 0) return;
+
+    if (this.skipLeadingLF && chunk.startsWith('\n')) {
+      chunk = chunk.slice(1);
+    }
+    this.skipLeadingLF = chunk.endsWith('\r');
     this.buffer += chunk;
 
     // Split on CRLF, LF, or CR, keeping the final incomplete line in the buffer
@@ -83,17 +90,6 @@ class SSEParser {
     for (const line of lines) {
       this.processLine(line);
     }
-  }
-
-  /**
-   * Flushes any trailing buffered data when the stream closes cleanly.
-   */
-  public flush(): void {
-    if (this.buffer.length > 0) {
-      this.processLine(this.buffer);
-      this.buffer = '';
-    }
-    this.dispatchEvent();
   }
 
   /**
@@ -300,12 +296,11 @@ export async function fetchSSE(
           const { done, value } = await reader.read();
 
           if (done) {
-            // Flush any final multi-byte UTF-8 characters and remaining buffer
+            // Decode final UTF-8 characters; incomplete events remain undispatched.
             const trailing = decoder.decode();
             if (trailing) {
               parser.feed(trailing);
             }
-            parser.flush();
             break;
           }
 
@@ -409,7 +404,7 @@ export async function streamChatCompletion(
         try {
           const payload = JSON.parse(message.data) as ChatTokenPayload;
           if (payload.token) {
-            process.stdout?.write?.(payload.token) ?? console.log(payload.token);
+            console.log(payload.token);
           }
         } catch (parseErr) {
           console.warn('Received non-JSON event payload:', message.data, parseErr);

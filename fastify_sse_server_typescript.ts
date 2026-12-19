@@ -6,20 +6,25 @@
  * spec-compliant SSE framing, keep-alive heartbeats, backpressure handling,
  * `Last-Event-ID` resumption, and disconnect cleanup.
  *
- * Dependencies:
- *   npm install fastify @fastify/cors
- *   npm install -D typescript @types/node tsx
+ * Install dependencies:
+ *   npm install
  *
- * Run locally:
- *   npx tsx sse-fastify-server.ts
+ * Run locally with a randomly generated API key:
+ *   export API_TOKEN="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))")"
+ *   npx tsx fastify_sse_server_typescript.ts
  *
- * Test with curl:
+ * Test with curl in a shell with the same API_TOKEN:
  *   curl -N -X POST http://localhost:3000/v1/chat/stream \
  *     -H "Content-Type: application/json" \
- *     -H "Authorization: Bearer dev-token" \
+ *     -H "Authorization: Bearer $API_TOKEN" \
  *     -d '{"model":"example-model","prompt":"hello SSE"}'
+ *
+ * This example uses one shared API key, not JWT or per-user authentication.
+ * Use HTTPS outside localhost and keep API_TOKEN secret.
  */
 
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { once } from 'node:events';
 import Fastify, { FastifyReply, FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 
@@ -95,6 +100,12 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
 // Fastify Server Setup
 // ============================================================================
 
+const apiToken = process.env.API_TOKEN;
+if (!apiToken || !/^[A-Za-z0-9._~+/-]+=*$/.test(apiToken)) {
+  throw new Error('API_TOKEN must be a non-empty bearer token');
+}
+const apiTokenHash = createHash('sha256').update(apiToken).digest();
+
 const app = Fastify({ logger: true });
 
 // Enable CORS for browser-based Fetch SSE clients
@@ -124,9 +135,15 @@ app.post<{ Body: ChatStreamBody }>(
     reply: FastifyReply
   ) => {
     // 1. Authenticate via Authorization header before starting the stream
-    const authHeader = request.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return reply.code(401).send({ error: 'Missing or invalid Bearer token' });
+    const bearer = /^Bearer +([A-Za-z0-9._~+/-]+=*)$/i.exec(
+      request.headers.authorization ?? ''
+    );
+    const tokenHash = createHash('sha256').update(bearer?.[1] ?? '').digest();
+    if (!bearer || !timingSafeEqual(tokenHash, apiTokenHash)) {
+      return reply
+        .header('WWW-Authenticate', 'Bearer')
+        .code(401)
+        .send({ error: 'Missing or invalid Bearer token' });
     }
 
     const { model = 'example-model', prompt } = request.body ?? {};
@@ -181,7 +198,7 @@ app.post<{ Body: ChatStreamBody }>(
       clearInterval(heartbeatTimer);
     };
 
-    request.raw.on('close', () => {
+    reply.raw.on('close', () => {
       request.log.info('Client disconnected from SSE stream');
       cleanup();
     });
@@ -237,11 +254,12 @@ app.post<{ Body: ChatStreamBody }>(
           })
         );
 
-        if (!ok && !reply.raw.writableEnded) {
+        if (!ok) {
+          if (reply.raw.destroyed || reply.raw.writableEnded || signal.aborted) {
+            return;
+          }
           // Respect Node.js backpressure if the client socket buffer is full
-          await new Promise<void>((resolve) =>
-            reply.raw.once('drain', resolve)
-          );
+          await once(reply.raw, 'drain', { signal });
         }
       }
 
